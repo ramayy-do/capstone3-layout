@@ -157,6 +157,9 @@ class TransaksiController extends BaseController
 
     public function buy()
     {
+        // 1. Panggil helper transaksi yang telah kita buat sebelumnya
+        helper(['transaksi']);
+
         $cartItems = $this->cart->contents();
 
         if (empty($cartItems)) {
@@ -166,19 +169,41 @@ class TransaksiController extends BaseController
         $db = \Config\Database::connect();
         $db->transStart();
 
+        // 2. Menghitung subtotal dasar dari keranjang belanja
         $subtotal = 0;
         foreach ($cartItems as $item) {
             $subtotal += $item['qty'] * $item['price'];
         }
 
-        $ongkir = (int) $this->request->getPost('ongkir');
+        $ongkir     = (int) $this->request->getPost('ongkir');
+        $kupon_code = $this->request->getPost('kode_kupon'); // Mengambil input kode kupon dari form
 
+        // 3. --- Logika Perhitungan Tambahan (UAS) ---
+        $diskon_kupon = hitung_diskon_kupon($subtotal, $kupon_code);
+        $biaya_admin  = hitung_biaya_admin($subtotal);
+        $cashback     = hitung_cashback($subtotal);
+
+        // Subtotal akhir sebelum ongkos kirim (Sesuai rumus di lembar soal)
+        $subtotal_akhir = ($subtotal - $diskon_kupon) + $biaya_admin;
+
+        // Grand total keseluruhan yang harus dibayar
+        $grand_total = $subtotal_akhir + $ongkir;
+        // --------------------------------------------
+
+        // 4. Susun array data untuk disimpan ke tabel transaction
         $transaction = [
-            'username'    => $this->request->getPost('username'),
-            'alamat'      => $this->request->getPost('alamat'),
-            'ongkir'      => $ongkir,
-            'total_harga' => $subtotal + $ongkir,
-            'status'      => 0,
+            'username'     => $this->request->getPost('username'),
+            'alamat'       => $this->request->getPost('alamat'),
+            'ongkir'       => $ongkir,
+            'total_harga'  => $grand_total, // Disimpan sebagai Grand Total
+            'status'       => 0,
+
+            // --- Menyimpan Field UAS ke Database ---
+            'biaya_admin'  => $biaya_admin,
+            'kupon_code'   => strtoupper(trim($kupon_code ?? '')),
+            'diskon_kupon' => $diskon_kupon,
+            'cashback'     => $cashback,
+            // ---------------------------------------
         ];
 
         // insert transaction
@@ -195,7 +220,7 @@ class TransaksiController extends BaseController
                 'transaction_id' => $transactionId,
                 'product_id'     => $item['id'],
                 'jumlah'         => $item['qty'],
-                'diskon'         => 0,
+                'diskon'         => 0, // Ini diskon per produk (biarkan 0 sesuai kode awal Anda)
                 'subtotal_harga' => $item['qty'] * $item['price']
             ]);
         }
@@ -206,7 +231,7 @@ class TransaksiController extends BaseController
             return redirect()->back()->with('error', 'Gagal membuat transaksi');
         }
 
-        //hapus session keranjang belanja 
+        // hapus session keranjang belanja 
         $this->cart->destroy();
         return redirect()->to(base_url());
     }
